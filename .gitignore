@@ -1,0 +1,12 @@
+#virtual environment
+venv/
+__pycache__/
+*.pyc
+#IDE files
+.vscode/
+
+#macOS files
+.DS_Store
+
+#environment variables
+.env

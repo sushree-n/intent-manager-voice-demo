@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Intent Manager Voice UI</title>
+    <style>
+        :root {
+            font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+            color: #0f172a;
+            background: #f8fafc;
+        }
+        body {
+            margin: 0;
+            padding: 2rem;
+            display: flex;
+            justify-content: center;
+        }
+        main {
+            width: min(900px, 100%);
+            background: white;
+            border-radius: 16px;
+            box-shadow: 0 10px 30px rgba(15, 23, 42, 0.1);
+            padding: 2rem;
+        }
+        h1 {
+            margin-top: 0;
+        }
+        button {
+            cursor: pointer;
+            border: none;
+            border-radius: 8px;
+            padding: 0.75rem 1.25rem;
+            font-weight: 600;
+        }
+        button.primary {
+            background: #2563eb;
+            color: white;
+        }
+        button.primary.recording {
+            background: #dc2626;
+        }
+        button.secondary {
+            background: #e2e8f0;
+            color: #0f172a;
+        }
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+        .controls {
+            display: flex;
+            gap: 1rem;
+            flex-wrap: wrap;
+            margin-bottom: 1rem;
+        }
+        .log {
+            background: #0f172a;
+            color: #e2e8f0;
+            border-radius: 12px;
+            padding: 1rem;
+            height: 320px;
+            overflow-y: auto;
+            white-space: pre-wrap;
+            font-family: "JetBrains Mono", Consolas, monospace;
+        }
+        .status {
+            margin: 0.5rem 0 1rem;
+            color: #475569;
+        }
+        label.inline {
+            display: flex;
+            align-items: center;
+            gap: 0.25rem;
+        }
+        input[type="text"] {
+            width: 200px;
+            padding: 0.5rem;
+            border-radius: 6px;
+            border: 1px solid #cbd5f5;
+        }
+    </style>
+</head>
+<body>
+    <main>
+        <h1>Intent Manager Voice Demo</h1>
+        <p>Start a session, record audio, and chat with the Intent Manager using your voice.</p>
+
+        <div class="controls">
+            <button id="new-session" class="secondary">Start New Session</button>
+            <span id="session-label">Session:</span>
+            <strong id="session-id">-</strong>
+            <button id="download-doc" class="secondary" disabled>Download Requirements Doc</button>
+        </div>
+
+        <div class="controls">
+            <button id="push-to-talk" class="primary" disabled>Hold to Talk</button>
+            <span id="push-hint">Hold the button while you speak.</span>
+        </div>
+
+        <p class="status" id="status">Status: idle</p>
+
+        <section>
+            <h2>Conversation</h2>
+            <div id="log" class="log"></div>
+        </section>
+    </main>
+
+    <script>
+        const logEl = document.getElementById('log');
+        const statusEl = document.getElementById('status');
+        const sessionEl = document.getElementById('session-id');
+        const newSessionBtn = document.getElementById('new-session');
+        const downloadBtn = document.getElementById('download-doc');
+        const pushToTalkBtn = document.getElementById('push-to-talk');
+
+        let sessionId = null;
+        let mediaRecorder = null;
+        let audioChunks = [];
+        let mediaStream = null;
+        let isRecording = false;
+
+        function appendLog(text) {
+            const timestamp = new Date().toLocaleTimeString();
+            logEl.textContent += `[${timestamp}] ${text}\n`;
+            logEl.scrollTop = logEl.scrollHeight;
+        }
+
+        function setStatus(text) {
+            statusEl.textContent = `Status: ${text}`;
+        }
+
+        function playAudioFromBase64(b64) {
+            if (!b64) return Promise.resolve();
+            return new Promise((resolve) => {
+                const audio = new Audio(`data:audio/mpeg;base64,${b64}`);
+                const cleanUp = () => {
+                    audio.removeEventListener('ended', cleanUp);
+                    audio.removeEventListener('error', cleanUp);
+                    resolve();
+                };
+                audio.addEventListener('ended', cleanUp, { once: true });
+                audio.addEventListener('error', cleanUp, { once: true });
+                audio.play().catch(() => cleanUp());
+            });
+        }
+
+        async function startSession() {
+            await teardownRecording();
+            pushToTalkBtn.disabled = true;
+            sessionId = `sess-${Math.floor(Math.random() * 1e9)}`;
+            setStatus('starting session...');
+            downloadBtn.disabled = true;
+            try {
+                const res = await fetch('/session/start', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ session_id: sessionId })
+                });
+                if (!res.ok) throw new Error(await res.text());
+                const data = await res.json();
+                sessionId = data.session_id;
+                sessionEl.textContent = sessionId;
+                downloadBtn.disabled = false;
+                appendLog('Session started.');
+                if (data.initial_reply) {
+                    appendLog(`🤖 Agent: ${data.initial_reply}`);
+                    await playAudioFromBase64(data.initial_audio_b64);
+                }
+                pushToTalkBtn.disabled = false;
+                setStatus('ready');
+            } catch (err) {
+                console.error(err);
+                setStatus('failed to start session');
+                appendLog(`⚠️ ${err.message}`);
+            }
+        }
+
+        async function ensureSession() {
+            if (!sessionId) {
+                await startSession();
+            }
+        }
+
+        async function downloadRequirementsDoc() {
+            await ensureSession();
+            setStatus('generating requirements doc...');
+            try {
+                const res = await fetch('/doc/finalize', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ session_id: sessionId }),
+                });
+                if (!res.ok) throw new Error(await res.text());
+                const data = await res.json();
+                const blob = new Blob([data.markdown], { type: 'text/markdown' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `${sessionId}-requirements.md`;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                URL.revokeObjectURL(url);
+                setStatus('requirements document downloaded');
+                appendLog('📄 Requirements document downloaded locally.');
+            } catch (err) {
+                console.error(err);
+                setStatus('failed to download requirements');
+                appendLog(`⚠️ ${err.message}`);
+            }
+        }
+
+        async function sendAudio(blob) {
+            await ensureSession();
+            setStatus('uploading audio...');
+            const formData = new FormData();
+            const file = new File([blob], 'clip.webm', { type: 'audio/webm' });
+            formData.append('audio', file);
+
+            const params = new URLSearchParams({ session_id: sessionId });
+
+            try {
+                const res = await fetch(`/chat/voice?${params.toString()}`, {
+                    method: 'POST',
+                    body: formData
+                });
+                if (!res.ok) throw new Error(await res.text());
+                const data = await res.json();
+                appendLog(`🗣️ You: ${data.transcript || '(no transcript returned)'}`);
+                appendLog(`🤖 Agent: ${data.reply}`);
+                setStatus('reply received');
+
+                playAudioFromBase64(data.audio_b64);
+            } catch (err) {
+                console.error(err);
+                setStatus('error talking to server');
+                appendLog(`⚠️ ${err.message}`);
+            }
+        }
+
+        async function setupPushToTalk() {
+            if (mediaStream) return;
+            mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            mediaRecorder = new MediaRecorder(mediaStream);
+            mediaRecorder.ondataavailable = (event) => {
+                if (event.data.size > 0) audioChunks.push(event.data);
+            };
+            mediaRecorder.onstop = async () => {
+                const hasAudio = audioChunks.length > 0;
+                let blob = null;
+                if (hasAudio) blob = new Blob(audioChunks, { type: 'audio/webm' });
+                audioChunks = [];
+                isRecording = false;
+                pushToTalkBtn.classList.remove('recording');
+                if (hasAudio) {
+                    setStatus('processing audio...');
+                    await sendAudio(blob);
+                } else {
+                    setStatus('ready');
+                }
+            };
+        }
+
+        async function teardownRecording() {
+            if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+                mediaRecorder.stop();
+            }
+            if (mediaStream) {
+                mediaStream.getTracks().forEach((track) => track.stop());
+                mediaStream = null;
+            }
+            mediaRecorder = null;
+            audioChunks = [];
+            isRecording = false;
+            pushToTalkBtn.classList.remove('recording');
+        }
+
+        async function startPushRecording() {
+            if (isRecording) return;
+            await ensureSession();
+            try {
+                await setupPushToTalk();
+                audioChunks = [];
+                mediaRecorder.start();
+                isRecording = true;
+                pushToTalkBtn.classList.add('recording');
+                setStatus('recording... release to send');
+            } catch (err) {
+                console.error(err);
+                appendLog(`⚠️ ${err.message}`);
+                setStatus('microphone blocked');
+            }
+        }
+
+        function stopPushRecording() {
+            if (mediaRecorder && mediaRecorder.state === 'recording') {
+                mediaRecorder.stop();
+            }
+        }
+
+        newSessionBtn.addEventListener('click', startSession);
+        downloadBtn.addEventListener('click', downloadRequirementsDoc);
+        pushToTalkBtn.addEventListener('mousedown', startPushRecording);
+        pushToTalkBtn.addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            startPushRecording();
+        }, { passive: false });
+        pushToTalkBtn.addEventListener('mouseup', stopPushRecording);
+        pushToTalkBtn.addEventListener('mouseleave', () => {
+            if (isRecording) stopPushRecording();
+        });
+        pushToTalkBtn.addEventListener('touchend', (e) => {
+            e.preventDefault();
+            stopPushRecording();
+        });
+
+        startSession();
+    </script>
+</body>
+</html>
