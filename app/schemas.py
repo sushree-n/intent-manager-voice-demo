@@ -25,6 +25,21 @@ class FinalizeDocResponse(BaseModel):
     requirements: Dict[str, Any]
     markdown: str
 
+
+class SwarmPlanRequest(BaseModel):
+    session_id: Optional[str] = None
+    brief_override: Optional[Dict[str, Any]] = None
+    rounds: Optional[int] = Field(default=None, ge=2, le=4, description="Number of debate rounds")
+
+
+class SwarmPlanResponse(BaseModel):
+    team_plan: Dict[str, Any]
+    debate_history: List[Dict[str, Any]]
+    requirements: Dict[str, Any]
+    markdown: str
+    execution_plan: Dict[str, Any]
+    execution_markdown: str
+
 # Evolving requirements state schema (kept flexible)
 # The agent will fill these incrementally.
 REQUIREMENTS_TEMPLATE = {

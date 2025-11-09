@@ -64,6 +64,41 @@
             white-space: pre-wrap;
             font-family: "JetBrains Mono", Consolas, monospace;
         }
+        .grid {
+            display: grid;
+            gap: 1rem;
+            grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+            margin-bottom: 1rem;
+        }
+        .card {
+            background: #f1f5f9;
+            color: #0f172a;
+            border-radius: 12px;
+            padding: 1rem;
+            min-height: 200px;
+            overflow-y: auto;
+        }
+        .doc {
+            background: #0f172a;
+            color: #e2e8f0;
+            border-radius: 12px;
+            padding: 1rem;
+            min-height: 220px;
+            white-space: pre-wrap;
+            font-family: "JetBrains Mono", Consolas, monospace;
+        }
+        .agent-grid {
+            display: flex;
+            flex-direction: column;
+            gap: 0.5rem;
+        }
+        .agent ul {
+            margin: 0.25rem 0 0 1rem;
+            padding: 0;
+        }
+        .agent small {
+            color: #475569;
+        }
         .status {
             margin: 0.5rem 0 1rem;
             color: #475569;
@@ -104,6 +139,30 @@
             <h2>Conversation</h2>
             <div id="log" class="log"></div>
         </section>
+
+        <section>
+            <h2>Swarm Planner</h2>
+            <p>Spin up the AI agent team to debate in real-time and produce a build-ready execution plan.</p>
+            <div class="controls">
+                <button id="run-swarm" class="primary" disabled>Run Swarm Planner</button>
+                <button id="download-swarm-doc" class="secondary" disabled>Download Swarm Plan</button>
+            </div>
+            <p class="status" id="swarm-status">Swarm status: idle</p>
+            <div class="grid">
+                <div>
+                    <h3>Team Plan</h3>
+                    <div id="team-plan" class="card"></div>
+                </div>
+                <div>
+                    <h3>Live Debate</h3>
+                    <div id="swarm-log" class="log"></div>
+                </div>
+            </div>
+            <div>
+                <h3>Execution Plan</h3>
+                <pre id="execution-doc" class="doc"></pre>
+            </div>
+        </section>
     </main>
 
     <script>
@@ -113,12 +172,20 @@
         const newSessionBtn = document.getElementById('new-session');
         const downloadBtn = document.getElementById('download-doc');
         const pushToTalkBtn = document.getElementById('push-to-talk');
+        const runSwarmBtn = document.getElementById('run-swarm');
+        const downloadSwarmBtn = document.getElementById('download-swarm-doc');
+        const swarmStatusEl = document.getElementById('swarm-status');
+        const teamPlanEl = document.getElementById('team-plan');
+        const swarmLogEl = document.getElementById('swarm-log');
+        const executionDocEl = document.getElementById('execution-doc');
 
         let sessionId = null;
         let mediaRecorder = null;
         let audioChunks = [];
         let mediaStream = null;
         let isRecording = false;
+        let swarmSocket = null;
+        let latestSwarmMarkdown = '';
 
         function appendLog(text) {
             const timestamp = new Date().toLocaleTimeString();
@@ -148,6 +215,7 @@
         async function startSession() {
             await teardownRecording();
             pushToTalkBtn.disabled = true;
+            runSwarmBtn.disabled = true;
             sessionId = `sess-${Math.floor(Math.random() * 1e9)}`;
             setStatus('starting session...');
             downloadBtn.disabled = true;
@@ -168,6 +236,7 @@
                     await playAudioFromBase64(data.initial_audio_b64);
                 }
                 pushToTalkBtn.disabled = false;
+                runSwarmBtn.disabled = false;
                 setStatus('ready');
             } catch (err) {
                 console.error(err);
@@ -208,6 +277,113 @@
                 console.error(err);
                 setStatus('failed to download requirements');
                 appendLog(`⚠️ ${err.message}`);
+            }
+        }
+
+        function setSwarmStatus(text) {
+            swarmStatusEl.textContent = `Swarm status: ${text}`;
+        }
+
+        function resetSwarmOutputs() {
+            teamPlanEl.innerHTML = '';
+            swarmLogEl.textContent = '';
+            executionDocEl.textContent = '';
+            latestSwarmMarkdown = '';
+            downloadSwarmBtn.disabled = true;
+        }
+
+        function renderTeamPlan(plan) {
+            if (!plan) return;
+            const agents = plan.agents || [];
+            const rows = agents.map((agent) => `
+                <div class="agent">
+                    <strong>${agent.name}</strong><br />
+                    <small>${agent.persona || ''}</small>
+                    <ul>${(agent.focus || []).map((f) => `<li>${f}</li>`).join('')}</ul>
+                </div>
+            `).join('');
+            teamPlanEl.innerHTML = `
+                <p><strong>Rounds:</strong> ${plan.rounds}</p>
+                <p>${plan.shared_objective || ''}</p>
+                <div class="agent-grid">${rows}</div>
+            `;
+        }
+
+        function appendSwarmLog(entry) {
+            if (!entry) return;
+            const roundLabel = entry.round ? ` (Round ${entry.round})` : '';
+            const role = entry.role || 'Agent';
+            const content = entry.content || '';
+            swarmLogEl.textContent += `${role}${roundLabel}: ${content}\n\n`;
+            swarmLogEl.scrollTop = swarmLogEl.scrollHeight;
+        }
+
+        function downloadSwarmMarkdown() {
+            if (!latestSwarmMarkdown) return;
+            const blob = new Blob([latestSwarmMarkdown], { type: 'text/markdown' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `${sessionId || 'swarm-plan'}.md`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            URL.revokeObjectURL(url);
+        }
+
+        async function runSwarmPlanner() {
+            await ensureSession();
+            if (swarmSocket) {
+                swarmSocket.close();
+            }
+            resetSwarmOutputs();
+            setSwarmStatus('connecting...');
+            runSwarmBtn.disabled = true;
+            const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
+            const wsUrl = `${proto}://${window.location.host}/ws/projects/tech-plan`;
+            swarmSocket = new WebSocket(wsUrl);
+            swarmSocket.onopen = () => {
+                setSwarmStatus('debating...');
+                swarmSocket.send(JSON.stringify({ session_id: sessionId, rounds: 2 }));
+            };
+            swarmSocket.onmessage = (event) => {
+                const payload = JSON.parse(event.data || '{}');
+                handleSwarmEvent(payload);
+            };
+            swarmSocket.onerror = () => {
+                setSwarmStatus('error');
+            };
+            swarmSocket.onclose = () => {
+                setSwarmStatus('idle');
+                swarmSocket = null;
+                runSwarmBtn.disabled = false;
+            };
+        }
+
+        function handleSwarmEvent(event) {
+            const payload = event.payload || {};
+            switch (event.type) {
+                case 'team_plan':
+                    renderTeamPlan(payload);
+                    break;
+                case 'agent_message':
+                    appendSwarmLog(payload);
+                    break;
+                case 'round_complete':
+                    swarmLogEl.textContent += `--- Round ${payload.round || '?'} complete ---\n`;
+                    break;
+                case 'final_plan':
+                    latestSwarmMarkdown = `# Requirements\n\n${payload.requirements_markdown || ''}\n\n# Execution Plan\n\n${payload.execution_markdown || ''}`;
+                    executionDocEl.textContent = payload.execution_markdown || 'No execution plan returned.';
+                    downloadSwarmBtn.disabled = false;
+                    setSwarmStatus('complete');
+                    break;
+                case 'error':
+                    swarmLogEl.textContent += `Error: ${payload}\n`;
+                    setSwarmStatus('error');
+                    break;
+                default:
+                    break;
             }
         }
 
@@ -301,6 +477,8 @@
 
         newSessionBtn.addEventListener('click', startSession);
         downloadBtn.addEventListener('click', downloadRequirementsDoc);
+        runSwarmBtn.addEventListener('click', runSwarmPlanner);
+        downloadSwarmBtn.addEventListener('click', downloadSwarmMarkdown);
         pushToTalkBtn.addEventListener('mousedown', startPushRecording);
         pushToTalkBtn.addEventListener('touchstart', (e) => {
             e.preventDefault();
